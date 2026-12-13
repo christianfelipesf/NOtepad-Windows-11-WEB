@@ -28,18 +28,36 @@ function buildRunDoc(src,filename){
   return String(src);
 }
 
+/* Envolve o documento em um iframe isolado (origem opaca): o código da nota
+   não alcança localStorage, notas nem token de sincronização do app. */
+function sandboxWrap(doc){
+  var inner=String(doc).replace(/&/g,"&amp;").replace(/"/g,"&quot;");
+  return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>RENotepad — execução isolada</title>"
+    +"<style>html,body{margin:0;height:100%;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style></head><body>"
+    +"<iframe sandbox=\"allow-scripts allow-modals allow-forms allow-popups allow-downloads\" srcdoc=\""+inner+"\"></iframe></body></html>";
+}
+function buildPyDoc(code){
+  var json=JSON.stringify(String(code)).replace(/</g,"\\u003c").replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029");
+  return "<!doctype html><html><head><meta charset=\"utf-8\"><style>body{font-family:Consolas,monospace;margin:0;background:#111;color:#eee}#o{white-space:pre-wrap;padding:12px}</style></head><body><pre id=\"o\">Carregando Python (Pyodide, precisa de internet na 1ª vez)...</pre>"
+    +"<script src=\"https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js\"></scr"+"ipt><script>\n"
+    +"var o=document.getElementById('o'),first=true;function w(s){if(first){o.textContent='';first=false;}o.textContent+=s+'\\n';}\n"
+    +"(async function(){try{var py=await loadPyodide();py.setStdout({batched:w});py.setStderr({batched:function(s){w('ERRO: '+s);}});\n"
+    +"var r=py.runPython("+json+");if(r!==undefined)w('=> '+String(r));w('— fim —');}catch(e){w('ERRO: '+(e&&e.message||e));}})();\n</scr"+"ipt></body></html>";
+}
 function openRunInNewTab(){
   var t=cur();if(!t){updateStatus("Nada para executar");return;}
   if(tabs.indexOf(t)===active)t.content=editor.value;
   var src=t.content||"";
   function launch(){
     var doc=buildRunDoc(src,t.path||t.name||"");
+    if(isPyFile(t.path||t.name||""))doc=buildPyDoc(src);
+    doc=sandboxWrap(doc);
     var blob;
     try{blob=new Blob([doc],{type:"text/html;charset=utf-8"});}
     catch(e){updateStatus("Falha ao executar");return;}
     var url=URL.createObjectURL(blob);
     var w=null;
-    try{w=window.open(url,"_blank");}catch(e){w=null;}
+    try{w=window.open(url,"_blank");if(w)w.opener=null;}catch(e){w=null;}
     if(!w||w.closed||typeof w.closed==="undefined"){
       openRunBlocked(url,doc);
       updateStatus("Pop-up bloqueado: use o botão Abrir");
@@ -66,7 +84,6 @@ function openRunInNewTab(){
 }
 
 function openRunBlocked(url,doc){
-  var safe=String(doc).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   dlg("<h2>Executar página</h2><p>O navegador bloqueou a nova aba. Abra manualmente ou veja a prévia abaixo.</p>"
     +"<div class='row' style='justify-content:flex-start'><a class='btn primary' id='rLink' href='"+url+"' target='_blank' rel='noopener' style='text-decoration:none;line-height:22px'>Abrir em nova aba</a>"
     +"<button class='btn' onclick='closeDlg()'>Fechar</button></div>"
@@ -74,7 +91,6 @@ function openRunBlocked(url,doc){
     +"<iframe id='rFrame' class='run-frame' sandbox='allow-scripts' title='Prévia'></iframe></div>");
   var f=$("rFrame");
   if(f){f.src=url;}
-  void safe;
 }
 
 /* Painel Executar com prévia: HTML, JS, Python, JSON, Markdown, CSS e texto. */
@@ -109,54 +125,20 @@ function runPanelPreview(html,showFrame,src){
   }else if(pv){pv.innerHTML=html||"<em>(vazio)</em>";}
 }
 function runJsPreview(code){
-  runPanelLog("Executando JavaScript...");
-  function fmt(v){try{return typeof v==="string"?v:JSON.stringify(v);}catch(e){return String(v);}}
-  var cons={log:function(){runPanelLog([].map.call(arguments,fmt).join(" "));},
-    info:function(){runPanelLog([].map.call(arguments,fmt).join(" "));},
-    warn:function(){runPanelLog("AVISO: "+[].map.call(arguments,fmt).join(" "));},
-    error:function(){runPanelLog("ERRO: "+[].map.call(arguments,fmt).join(" "));}};
-  var done=function(v){if(v!==undefined)runPanelLog("=> "+fmt(v));runPanelLog("— fim —");};
-  var fail=function(e){runPanelLog("ERRO: "+((e&&e.stack&&String(e.stack).split("\n")[0])||(e&&e.message)||e));};
-  try{
-    var fn=new Function("console","return (async function(){\n"+code+"\n})()");
-    var r=fn(cons);
-    if(r&&typeof r.then==="function")r.then(done,fail);else done(r);
-  }catch(e){fail(e);}
-}
-var _pyodide=null,_pyLoading=null;
-function ensurePyodide(){
-  if(_pyodide)return Promise.resolve(_pyodide);
-  if(_pyLoading)return _pyLoading;
-  _pyLoading=new Promise(function(res,rej){
-    try{
-      if(typeof loadPyodide!=="undefined"){res(loadPyodide());return;}
-    }catch(e){rej(e);return;}
-    var s=document.createElement("script");
-    s.src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js";
-    s.onload=function(){try{res(loadPyodide());}catch(e){rej(e);}};
-    s.onerror=function(){rej(new Error("download"));};
-    document.head.appendChild(s);
-  }).then(function(p){_pyodide=p;return p;},function(e){_pyLoading=null;throw e;});
-  return _pyLoading;
+  /* Roda em iframe isolado (sem acesso ao app); o console aparece dentro da prévia. */
+  runPanelLog("Executando JavaScript em ambiente isolado (veja a prévia abaixo)...");
+  runPanelPreview("",true,buildRunDoc(code,"script.js"));
 }
 function runPythonPreview(code){
-  runPanelLog("Carregando Python (Pyodide, precisa de internet na 1ª vez)...");
-  ensurePyodide().then(function(py){
-    try{
-      if(py.setStdout)py.setStdout({batched:function(s){if(s)runPanelLog(s);}});
-      if(py.setStderr)py.setStderr({batched:function(s){if(s)runPanelLog("ERRO: "+s);}});
-      var r=py.runPython(code);
-      if(r!==undefined)runPanelLog("=> "+String(r));
-      runPanelLog("— fim —");
-    }catch(e){runPanelLog("ERRO: "+((e&&e.message)||e));}
-  }).catch(function(){runPanelLog("Não foi possível carregar o Python aqui (sem internet ou CDN bloqueado).");});
+  runPanelLog("Executando Python em ambiente isolado (Pyodide; precisa de internet na 1ª vez)...");
+  runPanelPreview("",true,buildPyDoc(code));
 }
 function runPanelGo(){
   var t=cur();if(!t)return;
   var langEl=$("rLang"),codeEl=$("rCode");
   var lang=langEl?langEl.value:"auto",code=codeEl?codeEl.value:"";
   if(lang==="auto")lang=detectRunLang(t.path||t.name,code);
-  if(lang==="javascript"){runPanelPreview("",false,"");$("rPrevWrap").style.display="block";runJsPreview(code);}
+  if(lang==="javascript")runJsPreview(code);
   else if(lang==="python")runPythonPreview(code);
   else if(lang==="html"){runPanelLog("Prévia HTML carregada abaixo.");runPanelPreview("",true,code);}
   else if(lang==="json"){

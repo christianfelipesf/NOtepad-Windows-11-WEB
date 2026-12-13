@@ -385,7 +385,7 @@ function bindGlobalEvents(){
     Array.from(e.target.files).forEach(function(f){f.arrayBuffer().then(function(b){openFileObject({name:f.name},b);});});
     e.target.value="";
   });
-  try{if(editor&&editor.addEventListener)editor.addEventListener("input",function(){markModified();updateStatus();if(settings.mdPreview)renderPreview();});}catch(_){}
+  try{if(editor&&editor.addEventListener)editor.addEventListener("input",function(){markModified();updateStatus();if(settings.mdPreview)schedulePreview();});}catch(_){}
   try{if(editor&&editor.addEventListener)editor.addEventListener("keyup",function(){updateStatus();});}catch(_){}
   try{if(editor&&editor.addEventListener)editor.addEventListener("click",function(){updateStatus();});}catch(_){}
   try{if(editor&&editor.addEventListener)editor.addEventListener("wheel",function(e){if(e.ctrlKey){e.preventDefault();setZoom(zoom+(e.deltaY<0?10:-10));}},{passive:false});}catch(_){}

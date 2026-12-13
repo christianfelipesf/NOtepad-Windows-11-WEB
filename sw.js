@@ -1,7 +1,7 @@
 "use strict";
 /* Service worker: deixa o RENotepad instalável e usável offline. */
-var APP_VERSION = "v6";
-var CACHE = "renotepad-v6";
+var APP_VERSION = "v7";
+var CACHE = "renotepad-v7"; /* manter igual a APP_VERSION */
 var SHELL = [
   "./",
   "./index.html",
@@ -25,11 +25,16 @@ var SHELL = [
   "./icons/icon-512.png",
   "./icons/favicon-32x32.png",
   "./icons/favicon-16x16.png",
-  "./icons/apple-touch-icon.png"
+  "./icons/apple-touch-icon.png",
+  "./icons/maskable-512.png",
+  "./icons/favicon.ico"
 ];
 self.addEventListener("install", function (e) {
   e.waitUntil(
-    caches.open(CACHE).then(function (c) { return c.addAll(SHELL); })
+    caches.open(CACHE).then(function (c) {
+      /* um item faltando não derruba a instalação inteira */
+      return Promise.all(SHELL.map(function (u) { return c.add(u).catch(function () {}); }));
+    })
       .then(function () { return self.skipWaiting(); })
   );
 });
@@ -51,16 +56,14 @@ self.addEventListener("fetch", function (e) {
     e.respondWith(fetch(req).catch(function () { return caches.match("./index.html"); }));
     return;
   }
+  /* Rede primeiro (evita HTML novo com JS antigo); cache só como reserva offline. */
   e.respondWith(
-    caches.match(req).then(function (hit) {
-      var net = fetch(req).then(function (res) {
-        if (res && res.ok) {
-          var copy = res.clone();
-          caches.open(CACHE).then(function (c) { c.put(req, copy); });
-        }
-        return res;
-      }).catch(function () { return hit; });
-      return hit || net;
-    })
+    fetch(req).then(function (res) {
+      if (res && res.ok && res.status === 200) {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (c) { c.put(req, copy); });
+      }
+      return res;
+    }).catch(function () { return caches.match(req); })
   );
 });
