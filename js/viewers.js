@@ -106,6 +106,12 @@ function openZipEntry(t, i) {
   var b = t && t.bin;
   if (!b || !b.buf || !b.entries || !b.entries[i]) return;
   var e = b.entries[i];
+  if (e.method === 8 && typeof zipExtractDeflate === "function" && zipCanInflate()) {
+    zipExtractDeflate(new Uint8Array(b.buf), e).then(function (raw) {
+      openFileObject({ name: String(e.name || "arquivo").replace(/^.*\//, "") || "arquivo" }, raw.buffer);
+    }).catch(function (err) { updateStatus("Não foi possível extrair: " + ((err && err.message) || err)); });
+    return;
+  }
   if (e.method !== 0 || typeof zipExtractStore !== "function") { updateStatus("Extração indisponível para este item"); return; }
   try {
     var raw = zipExtractStore(new Uint8Array(b.buf), e);
@@ -128,9 +134,9 @@ function zipViewerHtml(t) {
   if (!es) return "<p><em>Não foi possível listar este .zip (arquivo inválido ou formato não suportado).</em></p>";
   if (!es.length) return "<p><em>ZIP vazio.</em></p>";
   var rows = es.map(function (e, i) {
-    var canOpen = !!t.bin.buf && e.method === 0 && typeof zipExtractStore === "function";
+    var canOpen = !!t.bin.buf && ((e.method === 0 && typeof zipExtractStore === "function") || (e.method === 8 && typeof zipCanInflate === "function" && zipCanInflate()));
     var btn = canOpen ? " <button class=\"btn zopen\" data-i=\"" + i + "\">Abrir</button>" : "";
-    var how = e.method === 0 ? "leitura direta" : "compactado (só nomes)";
+    var how = e.method === 0 ? "leitura direta" : (e.method === 8 && typeof zipCanInflate === "function" && zipCanInflate()) ? "compactado" : "compactado (só nomes)";
     var nm = esc(String(e.name || "").replace(/\/$/, "").split("/").pop() || e.name);
     return "<tr><td>" + nm + "</td><td>" + humanSize(e.size) + "</td><td>" + how + btn + "</td></tr>";
   }).join("");

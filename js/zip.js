@@ -23,6 +23,11 @@ function zipDecode(bytes){
   var s="",i;for(i=0;i<bytes.length;i++)s+=String.fromCharCode(bytes[i]);
   try{return decodeURIComponent(escape(s));}catch(e){return s;}
 }
+function dosDateTime(ts){
+  var d=new Date(ts||Date.now());
+  var y=Math.max(1980,d.getFullYear());
+  return {date:((y-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate(),time:(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1)};
+}
 function makeZip(entries){
   var enc=zipEncode,parts=[],central=[],offset=0;
   function bytesOf(b){return (typeof b==="string")?enc(b):b;}
@@ -31,11 +36,11 @@ function makeZip(entries){
     var lh=new Uint8Array(30);parts.push(lh);
     var dv=new DataView(lh.buffer);
     dv.setUint32(0,0x04034b50,true);dv.setUint16(4,20,true);dv.setUint16(6,0x0800,true);
-    dv.setUint16(8,0,true);dv.setUint16(10,0x21<<8|0,true);dv.setUint16(12,0x21<<8|0,true);
+    var dt=dosDateTime(e.mtime);dv.setUint16(8,0,true);dv.setUint16(10,dt.time,true);dv.setUint16(12,dt.date,true);
     dv.setUint32(14,crc,true);dv.setUint32(18,data.length,true);dv.setUint32(22,data.length,true);
     dv.setUint16(26,nameB.length,true);dv.setUint16(28,0,true);
     parts.push(nameB);parts.push(data);
-    central.push({nameB:nameB,crc:crc,size:data.length,offset:offset});
+    central.push({nameB:nameB,crc:crc,size:data.length,offset:offset,dt:dt});
     offset+=30+nameB.length+data.length;
   });
   var cdStart=offset,cdSize=0;
@@ -44,7 +49,7 @@ function makeZip(entries){
     var dv=new DataView(h.buffer);
     dv.setUint32(0,0x02014b50,true);dv.setUint16(4,20,true);dv.setUint16(6,20,true);
     dv.setUint16(8,0x0800,true);dv.setUint16(10,0,true);
-    dv.setUint16(12,0x21<<8|0,true);dv.setUint16(14,0x21<<8|0,true);
+    dv.setUint16(12,c.dt.time,true);dv.setUint16(14,c.dt.date,true);
     dv.setUint32(16,c.crc,true);dv.setUint32(20,c.size,true);dv.setUint32(24,c.size,true);
     dv.setUint16(28,c.nameB.length,true);dv.setUint16(30,0,true);dv.setUint16(32,0,true);
     dv.setUint16(34,0,true);dv.setUint16(36,0,true);dv.setUint32(38,0,true);
@@ -113,6 +118,16 @@ function listZipEntries(buf) {
     p += 46 + nlen + elen + clen;
   }
   return out.filter(function (e) { return !e.dir && e.name !== "notas.json" && e.name !== "indice.csv"; });
+}
+/* Extrai um item DEFLATE (assíncrono; usa DecompressionStream quando existir). */
+function zipCanInflate() { return typeof DecompressionStream !== "undefined" && typeof Response !== "undefined"; }
+function zipExtractDeflate(bytes, entry) {
+  bytes = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes);
+  if (!entry || entry.method !== 8 || !zipCanInflate()) return Promise.reject(new Error("compactação não suportada"));
+  var raw = bytes.slice(entry.dataStart, entry.dataStart + entry.csize);
+  var ds = new DecompressionStream("deflate-raw");
+  var w = ds.writable.getWriter(); w.write(raw); w.close();
+  return new Response(ds.readable).arrayBuffer().then(function (b) { return new Uint8Array(b); });
 }
 /* Extrai um item STORE (sem compactação) a partir do buffer original. */
 function zipExtractStore(bytes, entry) {

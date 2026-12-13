@@ -37,16 +37,25 @@ var Sync = (function () {
       tabs.forEach(function (t, i) {
         var body = (tabs.indexOf(t) === active && typeof editor !== "undefined") ? editor.value : (t.content || "");
         if (typeof resolveAttachments === "function") { try { body = resolveAttachments(body, t); } catch (e) {} }
-        items.push({ key: "t:" + (t.vaultId || t.path || t.name), name: t.name, content: body,
+        items.push({ key: "t:" + (t.syncId || t.vaultId || t.path || t.name), name: t.name, content: body,
           encoding: t.encoding || "UTF-8", eol: t.eol || "CRLF", updatedAt: t.updatedAt || Date.now() });
       });
       closedVault.forEach(function (v) {
-        items.push({ key: "v:" + v.id, name: v.name, content: v.content || "",
+        items.push({ key: v.syncId ? ("t:" + v.syncId) : ("v:" + v.id), name: v.name, content: v.content || "",
           encoding: v.encoding || "UTF-8", eol: v.eol || "CRLF", updatedAt: v.updatedAt || 0 });
+      });
+    } catch (e) {}
+    /* tombstones: notas do cofre apagadas aqui, para não ressuscitarem no outro aparelho */
+    try {
+      var dead = JSON.parse(localStorage.getItem("renotepad2.sync.dead") || "{}");
+      Object.keys(dead).forEach(function (id) {
+        var k = /^s/.test(id) ? "t:" + id : "v:" + id;
+        items.push({ key: k, deleted: true, name: "", content: "", updatedAt: dead[id] });
       });
     } catch (e) {}
     return items;
   }
+  function deadMap() { try { return JSON.parse(localStorage.getItem("renotepad2.sync.dead") || "{}"); } catch (e) { return {}; } }
   function findLocal(key) {
     if (key.slice(0, 2) === "v:") {
       var v = vaultGet(key.slice(2));
@@ -54,10 +63,10 @@ var Sync = (function () {
     }
     var k = key.slice(2);
     for (var i = 0; i < tabs.length; i++) {
-      if ((tabs[i].vaultId || tabs[i].path || tabs[i].name) === k) return { kind: "tab", ref: tabs[i] };
+      if ((tabs[i].syncId || tabs[i].vaultId || tabs[i].path || tabs[i].name) === k) return { kind: "tab", ref: tabs[i] };
     }
     for (var j = 0; j < closedVault.length; j++) {
-      if ((closedVault[j].path || closedVault[j].name) === k) return { kind: "vault", ref: closedVault[j] };
+      if (closedVault[j].syncId === k || (closedVault[j].path || closedVault[j].name) === k) return { kind: "vault", ref: closedVault[j] };
     }
     return null;
   }
@@ -67,8 +76,14 @@ var Sync = (function () {
     (items || []).forEach(function (r) {
       if (!r || !r.key) return;
       var f = findLocal(r.key);
+      var dead = deadMap(), deadId = r.key.slice(2);
+      if (r.deleted) {
+        if (f && f.kind === "vault" && (r.updatedAt || 0) > (f.ref.updatedAt || 0)) { vaultRemoveSilent(f.ref.id); n++; }
+        return;
+      }
+      if (dead[deadId] && dead[deadId] >= (r.updatedAt || 0)) return;
       if (!f) {
-        vaultUpsert({ name: r.name || "Sem título", path: null, content: r.content || "",
+        vaultUpsert({ syncId: /^t:/.test(r.key) ? r.key.slice(2) : null, name: r.name || "Sem título", path: null, content: r.content || "",
           encoding: r.encoding || "UTF-8", eol: r.eol || "CRLF", createdAt: r.updatedAt || Date.now(), updatedAt: r.updatedAt || Date.now() });
         n++;
       } else if ((r.updatedAt || 0) > (f.ref.updatedAt || 0)) {
@@ -84,10 +99,17 @@ var Sync = (function () {
     return n;
   }
 
+  function vaultRemoveSilent(id) {
+    for (var k = 0; k < closedVault.length; k++) if (closedVault[k].id === id) { closedVault.splice(k, 1); return; }
+  }
+  function insecure(ep) {
+    return /^http:\/\//i.test(ep) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(ep);
+  }
   function http() {
     var c = cfg();
     if (remote) return remote;
     if (!c.enabled || !c.endpoint || typeof fetch === "undefined") return null;
+    if (insecure(c.endpoint)) return null; /* token e notas só trafegam por HTTPS */
     var headers = { "Content-Type": "application/json" };
     if (c.token) headers.Authorization = "Bearer " + c.token;
     return {
@@ -110,15 +132,20 @@ var Sync = (function () {
   function pullNow(cb) {
     var h = http(), l = last();
     if (!h) { var m = syncStatusText(); if (cb) cb(m); return Promise.resolve(m); }
+    var started = Date.now() - 1000; /* margem contra diferença de relógio */
     return h.pull(l.pull).then(function (items) {
       applying = true;
       try { applyRemote(items); } finally { applying = false; }
-      l.pull = Date.now(); saveLast(l);
+      l.pull = started; saveLast(l);
       var ok = "Sincronizado agora";
       status(ok); if (cb) cb(ok);
       return ok;
-    }).catch(function () {
+    }, function () {
       var m = "Sem conexão — mantido o conteúdo local";
+      status(m); if (cb) cb(m);
+      return m;
+    }).catch(function (e) {
+      var m = "Erro ao aplicar dados sincronizados: " + ((e && e.message) || e);
       status(m); if (cb) cb(m);
       return m;
     });
@@ -126,9 +153,10 @@ var Sync = (function () {
   function pushNow() {
     var h = http(), l = last();
     if (!h) return Promise.resolve("off");
+    var started = Date.now(); /* edições feitas durante o envio ficam para o próximo push */
     var dirty = collectLocal().filter(function (it) { return it.updatedAt > l.push; });
     if (!dirty.length) return Promise.resolve("clean");
-    return h.push(dirty).then(function () { l.push = Date.now(); saveLast(l); return "pushed"; })
+    return h.push(dirty).then(function () { l.push = started; saveLast(l); return "pushed"; })
       .catch(function () { return "offline"; });
   }
   return {
@@ -164,6 +192,7 @@ function syncStatusText() {
     var s = (typeof settings !== "undefined" && settings.sync) || {};
     if (!s.enabled) return "Sincronização desativada — tudo fica neste aparelho.";
     if (!s.endpoint) return "Ativada, mas sem endpoint configurado.";
+    if (/^http:\/\//i.test(s.endpoint) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(s.endpoint)) return "Endpoint inseguro: use https:// (HTTP só em localhost).";
     return "Ativada. Aparelho " + Sync.deviceId() + ".";
   } catch (e) { return ""; }
 }

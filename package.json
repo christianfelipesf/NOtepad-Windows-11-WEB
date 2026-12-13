@@ -1,0 +1,8 @@
+{
+  "name": "renotepad-web",
+  "private": true,
+  "description": "RENotepad para a web (sem dependências)",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

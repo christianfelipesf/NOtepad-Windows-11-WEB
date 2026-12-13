@@ -23,6 +23,7 @@ function applyEditor(){
 function setZoomFont(){editor.style.fontSize=(settings.size*zoom/100)+"px";}
 function setZoom(z){zoom=Math.max(10,Math.min(500,z));setZoomFont();updateStatus();scheduleSessionSave();}
 function renderPreview(){var t=cur();if(!t)return;if((typeof isCsvFile==="function")&&isCsvFile(t.name)){try{preview.innerHTML=csvRender(editor.value);}catch(e){}return;}if((typeof isHtmlFile==="function")&&isHtmlFile(t.path||t.name)){renderHtmlPreview(editor.value);return;}preview.innerHTML=mdRender(resolveAttachments(editor.value,t));}
+var schedulePreview=debounce(function(){if(settings.mdPreview)renderPreview();},150);
 function toggleMd(){
   settings.mdPreview=!settings.mdPreview;saveSettings();applyEditor();
   if(settings.mdPreview&&cur()&&!isMarkdownFile(cur().name))updateStatus("Prévia ativa: renomeie para .md para ver formatado");
@@ -239,9 +240,17 @@ if(typeof editor!=="undefined"&&editor&&editor.addEventListener)editor.addEventL
     }
   }
 });
+/* Troca um trecho preservando o histórico de desfazer (execCommand); cai para value se indisponível. */
+function replaceRange(s,e,text){
+  var v=editor.value,ok=false;
+  editor.focus();
+  try{editor.setSelectionRange(s,e);ok=document.execCommand("insertText",false,text)&&editor.value===v.slice(0,s)+text+v.slice(e);}catch(err){ok=false;}
+  if(!ok){editor.value=v.slice(0,s)+text+v.slice(e);}
+  try{editor.setSelectionRange(s+text.length,s+text.length);}catch(err){}
+}
 function mdWrap(before,after){
   var s=editor.selectionStart,e=editor.selectionEnd,v=editor.value,sel=v.slice(s,e);
-  editor.value=v.slice(0,s)+before+sel+after+v.slice(e);
+  replaceRange(s,e,before+sel+after);
   if(sel)editor.setSelectionRange(s+before.length,s+before.length+sel.length);
   else editor.setSelectionRange(s+before.length,s+before.length);
   markModified();editor.focus();
@@ -250,7 +259,8 @@ function mdPrefix(fn){
   var s=editor.selectionStart,e=editor.selectionEnd,v=editor.value;
   var a=v.slice(0,s).split("\n").length-1,b=v.slice(0,e).split("\n").length-1,lines=v.split("\n"),n=0;
   for(var i=a;i<=b;i++){lines[i]=fn(lines[i],n);n++;}
-  editor.value=lines.join("\n");
+  var start=v.slice(0,s).lastIndexOf("\n")+1,endIdx=v.indexOf("\n",e);if(endIdx<0)endIdx=v.length;
+  replaceRange(start,endIdx,lines.slice(a,b+1).join("\n"));
   markModified();editor.focus();updateStatus();
 }
 function mdFmt(cmd){
@@ -268,16 +278,26 @@ function mdFmt(cmd){
   else if(cmd==="link"){
     var s=editor.selectionStart,e=editor.selectionEnd,v=editor.value,sel=v.slice(s,e);
     var ins=sel?"["+sel+"]()":"[]()";
-    editor.value=v.slice(0,s)+ins+v.slice(e);
+    replaceRange(s,e,ins);
     var p=sel?s+ins.length-1:s+1;
     editor.setSelectionRange(p,p);
     markModified();editor.focus();
   }
 }
+/* Busca sem mudar o tamanho do texto (toLowerCase pode mudar com alguns caracteres Unicode). */
+function searchPos(txt,q,cs,from,backward){
+  var hay=cs?txt:txt.toLowerCase(),nd=cs?q:q.toLowerCase();
+  if(!cs&&hay.length!==txt.length){
+    var re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"gi"),m,last=-1;
+    if(backward){while((m=re.exec(txt))){if(m.index>from)break;last=m.index;if(re.lastIndex===m.index)re.lastIndex++;}return last;}
+    re.lastIndex=Math.max(0,from);m=re.exec(txt);return m?m.index:-1;
+  }
+  return backward?hay.lastIndexOf(nd,from):hay.indexOf(nd,from);
+}
 function findInEditor(q,down,cs,wrap){
-  var txt=editor.value,hay=cs?txt:txt.toLowerCase(),needle=cs?q:q.toLowerCase(),pos=-1,fromTop=false,fromBottom=false;
-  if(down){var s=editor.selectionEnd;if(editor.selectionStart===0&&editor.selectionEnd===txt.length)s=0;pos=hay.indexOf(needle,s);if(pos<0&&wrap&&s>0){pos=hay.indexOf(needle,0);if(pos>=0)fromTop=true;}}
-  else{var s2=editor.selectionStart-1;if(editor.selectionStart===0&&editor.selectionEnd===txt.length)s2=txt.length-1;pos=hay.lastIndexOf(needle,s2);if(pos<0&&wrap){pos=hay.lastIndexOf(needle);if(pos>=0)fromBottom=true;}}
+  var txt=editor.value,pos=-1,fromTop=false,fromBottom=false;
+  if(down){var s=editor.selectionEnd;if(editor.selectionStart===0&&editor.selectionEnd===txt.length)s=0;pos=searchPos(txt,q,cs,s,false);if(pos<0&&wrap&&s>0){pos=searchPos(txt,q,cs,0,false);if(pos>=0)fromTop=true;}}
+  else{var s2=editor.selectionStart-1;if(editor.selectionStart===0&&editor.selectionEnd===txt.length)s2=txt.length-1;pos=s2<0?-1:searchPos(txt,q,cs,s2,true);if(pos<0&&wrap){pos=searchPos(txt,q,cs,txt.length,true);if(pos>=0)fromBottom=true;}}
   if(pos<0){dlg("<h2>RENotepad</h2><p>Não foi possível localizar \""+esc(q)+"\"</p><div class='row'><button class='btn primary' onclick='closeDlg()'>OK</button></div>");return;}
   editor.focus();
   if(editor.setRangeText){try{editor.setRangeText(txt.slice(pos,pos+q.length),pos,pos+q.length,"select");}catch(e){}}
@@ -290,9 +310,9 @@ function doFind(down){
   findInEditor(q,down,settings.matchCase,settings.wrapAround);
 }
 function findNextRep(q,cs){
-  var txt=editor.value,hay=cs?txt:txt.toLowerCase(),nd=cs?q:q.toLowerCase();
-  var pos=hay.indexOf(nd,editor.selectionEnd);
-  if(pos<0)pos=hay.indexOf(nd,0);
+  var txt=editor.value;
+  var pos=searchPos(txt,q,cs,editor.selectionEnd,false);
+  if(pos<0&&settings.wrapAround!==false)pos=searchPos(txt,q,cs,0,false);
   if(pos<0){dlg("<h2>RENotepad</h2><p>Não foi possível localizar \""+esc(q)+"\"</p><div class='row'><button class='btn primary' onclick='closeDlg()'>OK</button></div>");return;}
   editor.setSelectionRange(pos,pos+q.length);editor.focus();
 }
@@ -306,6 +326,6 @@ function doReplaceAll(){
   var q=$("repFind").value,by=$("repBy").value;if(!q)return;
   var cs=$("repCase").checked,txt=editor.value,out,n=0;
   if(cs){out=txt.split(q).join(by);n=txt.split(q).length-1;}
-  else{var re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"gi");n=(txt.match(re)||[]).length;out=txt.replace(re,by);}
-  editor.value=out;markModified();updateStatus(n+" substituições");
+  else{var re=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"gi");n=(txt.match(re)||[]).length;out=txt.replace(re,function(){return by;});}
+  if(n)replaceRange(0,txt.length,out);markModified();updateStatus(n+" substituições");
 }

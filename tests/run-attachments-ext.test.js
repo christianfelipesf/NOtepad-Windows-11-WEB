@@ -143,7 +143,7 @@ describe("painel executar", () => {
     assert.equal(t.run("detectRunLang('a.txt','<div>x</div>')"), "html");
   });
 
-  it("roda javascript e mostra console + retorno", async () => {
+  it("roda javascript em iframe isolado (sem eval na página do app)", async () => {
     const t = boot();
     t.run("newTab('s.js')");
     t.run("openRunPanel()");
@@ -152,8 +152,11 @@ describe("painel executar", () => {
     t.run("runPanelGo()");
     await sleep(50);
     const out = t.box.document.getElementById("rLog").textContent;
-    assert.match(out, /ola/);
-    assert.match(out, /42/);
+    assert.match(out, /isolado/);
+    assert.equal(t.run("typeof sandboxWrap"), "function");
+    const wrapped = t.run("sandboxWrap('<script>1</script>')");
+    assert.match(wrapped, /sandbox="allow-scripts/);
+    assert.doesNotMatch(wrapped, /allow-same-origin/);
   });
 
   it("salvar mantém .py e outras extensões", () => {

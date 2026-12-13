@@ -28,11 +28,18 @@ function toEol(text,eol){
   if(eol==="CR")return u.replace(/\n/g,"\r");
   return u;
 }
+var _cp1252Rev=null;
+function cp1252Rev(){
+  if(_cp1252Rev)return _cp1252Rev;
+  _cp1252Rev={};
+  try{var d=new TextDecoder("windows-1252");for(var b=0x80;b<=0x9F;b++){var ch=d.decode(new Uint8Array([b]));if(ch&&ch!=="\uFFFD"&&ch.charCodeAt(0)!==b)_cp1252Rev[ch.codePointAt(0)]=b;}}catch(e){}
+  return _cp1252Rev;
+}
 function encodeContent(text,enc){
   var i;
-  if(enc==="UTF-8 with BOM")return {bytes:new Uint8Array([0xEF,0xBB,0xBF].concat(Array.from(new TextEncoder().encode(text))))};
+  if(enc==="UTF-8 with BOM"){var u=new TextEncoder().encode(text),o=new Uint8Array(u.length+3);o[0]=0xEF;o[1]=0xBB;o[2]=0xBF;o.set(u,3);return {bytes:o};}
   if(enc==="UTF-16 LE"){var a=new Uint8Array(2+text.length*2);a[0]=0xFF;a[1]=0xFE;for(i=0;i<text.length;i++){a[2+i*2]=text.charCodeAt(i)&255;a[2+i*2+1]=(text.charCodeAt(i)>>8)&255;}return {bytes:a};}
   if(enc==="UTF-16 BE"){var c=new Uint8Array(2+text.length*2);c[0]=0xFE;c[1]=0xFF;for(i=0;i<text.length;i++){c[2+i*2]=(text.charCodeAt(i)>>8)&255;c[2+i*2+1]=text.charCodeAt(i)&255;}return {bytes:c};}
-  if(enc==="ANSI"){var out=[],lossy=false;for(var ch of text){var cp=ch.codePointAt(0);if(cp>255){out.push(0x3F);lossy=true;}else out.push(cp);}return {bytes:new Uint8Array(out),lossy:lossy};}
+  if(enc==="ANSI"){var out=[],lossy=false,rev=cp1252Rev();for(var ch of text){var cp=ch.codePointAt(0);if(rev[cp]!==undefined)out.push(rev[cp]);else if(cp>255||(cp>=0x80&&cp<=0x9F)){out.push(0x3F);lossy=true;}else out.push(cp);}return {bytes:new Uint8Array(out),lossy:lossy};}
   return {bytes:new TextEncoder().encode(text)};
 }
